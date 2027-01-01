@@ -1,6 +1,6 @@
 # PairIP Patcher — standalone Android APK
 
-`PairIPPatcher-portable.apk` (v1.9.1) is a self-contained arm64 Android app. It bundles a
+`PairIPPatcher-portable.apk` (v1.9.2) is a self-contained arm64 Android app. It bundles a
 trimmed Python 3.14 runtime, a trimmed Java 21 JRE (`java.base`, used by
 reseam's embedded JVM for bundle patches), the patcher UI/server, reseam + the
 IdentityCrisis bundle, libtagfree, pdelta and zipalign. No Termux, system Java,
@@ -32,6 +32,7 @@ lists. Old internal job temp dirs are cleared on each app launch.
 
 ## Notes
 
+- v1.9.2 fixes PairIP patching for APKs with multiple `com.android.vending` installer-check methods: when reseam aborts with `Pairip: multiple installer checks returning`, the job retries with `removePairip.spoofInstaller=false` so PairIP license checks are still removed without touching unrelated SDK checks. Payload version 11.
 - v1.9.1 adds the AGPL-3.0/NOTICE legal card, local legal-text routes, source headers, and packaged third-party/runtime notices; patch behavior is unchanged from v1.9.
 - v1.9 adds the **Signing key** import card and `/api/signing-key*` endpoints, with pure-Python EC P-256 and RSA signing support. Imported keys persist outside the extracted payload in `Download/PairIPPatcher/keys/`.
 - arm64-v8a devices only (the bundled Python/reseam binaries are arm64).

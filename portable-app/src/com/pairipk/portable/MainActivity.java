@@ -44,7 +44,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity {
     private static final String TAG = "PairIPPatcher";
-    private static final String PAYLOAD_VERSION = "10";
+    private static final String PAYLOAD_VERSION = "11";
     private static final int REQ_FILE = 1001;
     private static final int REQ_PERM = 1002;
 

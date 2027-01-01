@@ -1105,20 +1105,44 @@ def job_thread(job):
         if play_vm:
             cmd += ["--option", PATCH_REMOVE_PAIRIP + ".killVM=true"]
         cmd += ["--output", str(reseam_out)]
-        log("$ " + " ".join(cmd))
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-        )
-        for line in proc.stdout:
-            log(line)
-        rc = proc.wait()
+
+        def run_reseam(argv):
+            log("$ " + " ".join(argv))
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+            )
+            tail = []
+            for line in proc.stdout:
+                log(line)
+                tail.append(strip_ansi(line).strip())
+                if len(tail) > 80:
+                    tail = tail[-80:]
+            return proc.wait(), tail
+
+        rc, tail = run_reseam(cmd)
+        if (rc != 0 and not any(
+                "--option" in c and c.endswith(PATCH_REMOVE_PAIRIP + ".spoofInstaller=false")
+                for c in cmd) and any(
+                "Pairip: multiple installer checks returning" in line for line in tail)):
+            # removePairip's spoofInstaller scans every no-arg ()Z/()String method
+            # referencing "com.android.vending" outside com.pairip and demands a
+            # single match. Common SDKs (installreferrer, GMS, analytics) add more,
+            # which aborts the whole patch even though LicenseClient's own checks
+            # are already neutralized by removePairip. Skip only the global installer
+            # spoof and retry from the untouched input container.
+            log("reseam: ambiguous PairIP installer-check match outside com.pairip; "
+                "retrying with removePairip.spoofInstaller=false")
+            reseam_out.unlink(missing_ok=True)
+            retry_cmd = list(cmd)
+            retry_cmd[-2:-2] = ["--option", PATCH_REMOVE_PAIRIP + ".spoofInstaller=false"]
+            rc, tail = run_reseam(retry_cmd)
         if rc != 0:
             if PORTABLE:
                 log_reseam_diagnostics(env, log)
