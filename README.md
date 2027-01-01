@@ -399,7 +399,7 @@ Development artifacts (`baseline-work/`, `portable-app/build/`, `__pycache__/`, 
 
 Building the portable app requires an Android/Termux environment with:
 
-- Python 3.14 with the Termux prefix (`PREFIX`, default `/data/user/0/ai.antigem/files/usr`)
+- Python 3.14 with the Termux prefix (`PREFIX`, default `/data/`)
 - OpenJDK 21 (for `javac`, `java`, `jlink`) and `d8.jar`
 - `aapt2`, `zipalign`, and `/system/framework/framework-res.apk`
 - The reseam 1.8.2 termux arm64 binary (override with `RESEAM_SRC=/path/to/binary`)
