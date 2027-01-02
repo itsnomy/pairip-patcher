@@ -1,6 +1,6 @@
 # PairIP Patcher — standalone Android APK
 
-`PairIPPatcher-portable.apk` (v1.9.2) is a self-contained arm64 Android app. It bundles a
+`PairIPPatcher-portable.apk` (v1.9.3) is a self-contained arm64 Android app. It bundles a
 trimmed Python 3.14 runtime, a trimmed Java 21 JRE (`java.base`, used by
 reseam's embedded JVM for bundle patches), the patcher UI/server, reseam + the
 IdentityCrisis bundle, libtagfree, pdelta and zipalign. No Termux, system Java,
@@ -17,9 +17,12 @@ apktool or toolchain setup is needed on the target device.
 4. Optional: use the **Signing key** card to import an EC P-256 or RSA PKCS#8
    `.pk8` key and matching DER `.der` certificate. The pair is validated and stored in
    `Download/PairIPPatcher/keys/`; **Restore built-in key** switches back.
-5. Pick or upload the original `.apks`, wait for reseam to produce `base.apk`.
+5. Pick or upload the original `.apks`, choose **Play Integrity checks** (**Auto** default,
+   **Force on**, or **Off**), and wait for reseam to produce `base.apk`. Step 3 shows the
+   read-only integrity scan summary and evidence sites from the baseline.
 6. Download `base.apk`, edit it with MT Manager (or another tool), then upload or
-   select the edited `base.apk` and finalize.
+   select the edited `base.apk` and finalize (you can change **Play Integrity checks**
+   in Step 3 right up to finalize).
 7. Use **Download single APK** / **Download patched APKS**. Files are saved to:
    - `/sdcard/Download/PairIPPatcher/out/` normally
    - fallback: `Android/data/com.pairipk.portable/files/PairIPPatcher/out/`
@@ -32,6 +35,10 @@ lists. Old internal job temp dirs are cleared on each app launch.
 
 ## Notes
 
+- v1.9.3 adds Play Integrity / SafetyNet local-check scanning and optional in-place DEX patching (`integrity_scan.py`) via the **Play Integrity checks** selector (**Auto** / **Force on** / **Off**, API `pi=auto|force|off`). Patching runs at finalize on a work copy of the attached edited base using fixed-width primitives (`goto_bypass`, `force_true`, `nop_block`) with no new DEX IDs, unchanged `code_off`/`insns_size`/try tables, and refreshed SHA-1/Adler32. `token()` and `BACKEND_BOUND` token flows are never modified; SDK-only references are left alone (`sdk_only`). IdentityCrisis GDIFF deltas are still recomputed from the patched base to the pristine original and verified `equal=true`, and base/splits/single APK share one signer. Payload version 12.
+  - **Auto** patches confirmed local verdict/failure sites (`LOCAL_PARSE`, `LOCAL_GATE`); **Force on** also patches branch-patchable `AMBIGUOUS` / `force_only` sites with a proven non-blocking edge; **Off** skips integrity patching entirely.
+  - Play Integrity tokens are Google-encrypted JWEs: backend verification cannot be forged locally. App-specific signer allowlists (e.g. Rollies' local SHA-256 cert-hash check via `getSigningCertificateHistory()` on SDK 36) and the open Rollies merged single-APK launch crash are separate from this feature.
+  - Test **both** outputs after patching (patched `.apks` and merged single `.apk`). Real-world results vary by app — sometimes one works while the other does not — so keep the build that runs correctly on your device.
 - v1.9.2 fixes PairIP patching for APKs with multiple `com.android.vending` installer-check methods: when reseam aborts with `Pairip: multiple installer checks returning`, the job retries with `removePairip.spoofInstaller=false` so PairIP license checks are still removed without touching unrelated SDK checks. Payload version 11.
 - v1.9.1 adds the AGPL-3.0/NOTICE legal card, local legal-text routes, source headers, and packaged third-party/runtime notices; patch behavior is unchanged from v1.9.
 - v1.9 adds the **Signing key** import card and `/api/signing-key*` endpoints, with pure-Python EC P-256 and RSA signing support. Imported keys persist outside the extracted payload in `Download/PairIPPatcher/keys/`.

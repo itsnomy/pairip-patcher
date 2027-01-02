@@ -923,6 +923,8 @@ def new_job(name, input_path):
         "error": None,
         "kind": None,
         "starter_path": str(input_path),
+        "pi_mode": "auto",
+        "integrity_report": None,
     }
     with jobs_lock:
         jobs[jid] = job
@@ -1190,6 +1192,15 @@ def job_thread(job):
             pass
         log(f"staged editable base: {staged_base}")
 
+        integrity_report = None
+        try:
+            import integrity_scan
+            log("Scanning baseline for Play Integrity / SafetyNet local checks…")
+            integrity_report = integrity_scan.scan_apk(str(reseam_base))
+            log("integrity scan: " + str(integrity_report.get("summary", "")))
+        except Exception as e:
+            log(f"integrity scan skipped (non-fatal): {e}")
+
         job_set(
             job,
             stage="await_edit",
@@ -1202,6 +1213,7 @@ def job_thread(job):
             splits=json.dumps({k: str(v) for k, v in splits.items()}),
             base_entry=base_entry or "base.apk",
             split_names=json.dumps(list(splits.keys())),
+            integrity_report=integrity_report,
         )
     except Exception as e:
         log("ERROR: " + str(e))
@@ -1228,6 +1240,32 @@ def finalize_thread(job, edited_path):
             shutil.rmtree(work)
         work.mkdir(parents=True, exist_ok=True)
 
+        # Play Integrity local-check pass runs on a fresh work copy of the attached
+        # base so edited_path is never mutated and re-finalize stays idempotent.
+        pi_mode = job.get("pi_mode", "auto")
+        if pi_mode not in ("auto", "force", "off"):
+            pi_mode = "auto"
+        pi_base = work / "pi-base.apk"
+        shutil.copyfile(edited_path, pi_base)
+        try:
+            import integrity_scan
+            job_set(job, message=f"Play Integrity local-check pass ({pi_mode})…")
+            pi_pass = integrity_scan.patch_apk(str(pi_base), mode=pi_mode, log=log)
+            log("integrity pass: " + str(pi_pass.get("summary", "")))
+        except Exception as e:
+            log(f"integrity pass failed (continuing with unpatched base copy): {e}")
+            shutil.copyfile(edited_path, pi_base)
+            pi_pass = {
+                "mode": pi_mode, "patched": 0, "skipped_backend": 0,
+                "summary": f"Integrity pass skipped after error ({e}); used unpatched base.",
+            }
+        integrity_summary = {
+            "mode": pi_pass.get("mode", pi_mode),
+            "patched": int(pi_pass.get("patched") or 0),
+            "skipped_backend": int(pi_pass.get("skipped_backend") or 0),
+            "summary": pi_pass.get("summary") or "",
+        }
+
         # Snapshot the signer once per finalize job. A key import/reset arriving
         # while base and splits are being signed must not produce mixed signers.
         active_key, active_cert, key_source, key_sha = active_signing_key()
@@ -1245,7 +1283,7 @@ def finalize_thread(job, edited_path):
 
         job_set(job, message="Rebuilding base with fresh IdentityCrisis delta…")
         unsigned_base, delta_bytes, prefix, changed = build_unsigned_base(
-            edited_path, reseam_base, orig_base, work, job
+            pi_base, reseam_base, orig_base, work, job
         )
         log(f"unsigned base built: {unsigned_base.name} ({fmt_size(unsigned_base.stat().st_size)})")
 
@@ -1369,7 +1407,7 @@ def finalize_thread(job, edited_path):
                 single_out = out_dir / f"{stem}-patched.apk"
                 single_work = work / "single"
                 sres = build_single_apk(
-                    edited_path,
+                    pi_base,
                     [Path(split_map[s]) for s in split_files],
                     orig_base,
                     single_out,
@@ -1426,6 +1464,7 @@ def finalize_thread(job, edited_path):
             "delta_bytes": len(final_delta_asset),
             "single": single,
             "single_error": single_error,
+            "integrity": integrity_summary,
         }
         done_msg = "Patched APKS + single APK ready" if single else "Patched APKS ready"
         job_set(job, stage="done", message=done_msg, result=result)
@@ -1591,6 +1630,17 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
 <section id="step1" class="card">
   <h2>1 · Select original APKS</h2>
   <div class="row">
+    <label for="piMode1" style="color:var(--dim);font-size:13px;white-space:nowrap">Play Integrity checks</label>
+    <select id="piMode1">
+      <option value="auto" selected>Auto</option>
+      <option value="force">Force on</option>
+      <option value="off">Off</option>
+    </select>
+  </div>
+  <div style="color:var(--dim);font-size:12px;margin:4px 0 10px;line-height:1.5">
+    Auto patches confirmed local verdict/failure branches only. Force on also patches ambiguous local verdict branches. Off skips integrity patching. <code>token()</code> and backend-bound tokens are never modified.
+  </div>
+  <div class="row">
     <input type="file" id="origFile" accept=".apks,.apk">
     <button id="btnUploadStart">Upload &amp; Start</button>
   </div>
@@ -1626,6 +1676,15 @@ summary{cursor:pointer;color:var(--dim);font-size:13px}
     <li>Do not modify <code>assets/IdentityCrisis*</code> or <code>lib/arm64-v8a/libIdentityCrisis.so</code>; splits stay untouched. The pipeline recomputes the IdentityCrisis delta for your edited base automatically.</li>
     <li>Attach the saved base.apk below (browser upload, or leave it on the device and pick its path).</li>
   </ol>
+  <div class="row">
+    <label for="piMode3" style="color:var(--dim);font-size:13px;white-space:nowrap">Play Integrity checks</label>
+    <select id="piMode3">
+      <option value="auto" selected>Auto</option>
+      <option value="force">Force on</option>
+      <option value="off">Off</option>
+    </select>
+  </div>
+  <div id="piReport" style="margin:8px 0 12px"></div>
   <div class="row">
     <input type="file" id="editedFile" accept=".apk">
     <button id="btnUploadFinalize" class="primary">Upload modified base &amp; Finalize</button>
@@ -1708,6 +1767,52 @@ function setLog(el, lines){
   el.textContent = (lines || []).join('\n');
   el.scrollTop = el.scrollHeight;
 }
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function renderIntegrityReport(rep, mode){
+  const box = $('piReport');
+  box.textContent = '';
+  if(!rep){
+    const p = document.createElement('div');
+    p.style.cssText = 'color:var(--dim);font-size:12.5px';
+    p.textContent = 'Integrity scan report unavailable for this baseline.';
+    box.appendChild(p);
+    return;
+  }
+  const head = document.createElement('div');
+  head.style.cssText = 'font-size:13px;line-height:1.5;margin-bottom:6px';
+  head.textContent = rep.summary || '';
+  box.appendChild(head);
+
+  const meta = document.createElement('div');
+  meta.style.cssText = 'font-size:12px;color:var(--dim);margin-bottom:6px';
+  const c = rep.counts || {};
+  meta.textContent = 'Detected: ' + (rep.detected || 'unknown') + ' · recommendation: ' + (rep.recommendation || 'leave')
+    + ' · local parse: ' + (c.LOCAL_PARSE || 0) + ', local gate: ' + (c.LOCAL_GATE || 0)
+    + ', backend-bound: ' + (c.BACKEND_BOUND || 0) + ', ambiguous: ' + (c.AMBIGUOUS || 0)
+    + ' · finalize mode: ' + (mode || 'auto');
+  box.appendChild(meta);
+
+  const sites = rep.sites || [];
+  if(sites.length){
+    const det = document.createElement('details');
+    const sum = document.createElement('summary');
+    sum.style.cssText = 'font-size:12px;color:var(--dim);cursor:pointer';
+    sum.textContent = 'Evidence sites (' + (rep.site_count || sites.length) + ')';
+    det.appendChild(sum);
+    const ul = document.createElement('ul');
+    ul.style.cssText = 'margin:6px 0 0;padding-left:18px;font-size:11.5px;color:var(--dim);line-height:1.55';
+    for(const s of sites.slice(0, 20)){
+      const li = document.createElement('li');
+      const target = (s.class || '') + '->' + (s.method || '') + (s.proto || '');
+      li.textContent = '[' + (s.kind || '') + (s.can_patch ? ', patchable' : '') + '] ' + (target !== '->' ? target + ' — ' : '') + (s.reason || '');
+      ul.appendChild(li);
+    }
+    det.appendChild(ul);
+    box.appendChild(det);
+  }
+}
 async function getJSON(url, opts){
   const r = await fetch(url, opts);
   let j = null;
@@ -1741,12 +1846,17 @@ function resetUI(){
   ['step2','step3','step4','step5','errorCard'].forEach(id => show(id, false));
   show('step1', true);
   $('origFile').value = ''; $('editedFile').value = '';
-  $('step1msg').textContent = ''; $('step3msg').textContent = '';
+  $('step1msg').textContent = ''; $('step3msg').textContent = ''; $('piReport').textContent = '';
   loadCandidates('origCandidates', 'apks');
   loadCandidates('editedCandidates', 'apk');
 }
 function render(job){
+  const stageChanged = lastStage !== job.stage;
   lastStage = job.stage;
+  if(job.pi_mode && stageChanged){
+    $('piMode3').value = job.pi_mode;
+    $('piMode1').value = job.pi_mode;
+  }
   if(job.stage === 'running_reseam'){
     ['step3','step4','step5','errorCard'].forEach(id => show(id, false));
     show('step2', true);
@@ -1758,6 +1868,7 @@ function render(job){
     $('baseWorkPath').textContent = job.base_work_path || '';
     $('btnDownloadBase').href = '/api/base?id=' + encodeURIComponent(job.id);
     setLog($('logbox2'), job.log);
+    renderIntegrityReport(job.integrity_report, job.pi_mode);
     loadCandidates('editedCandidates', 'apk');
   } else if(job.stage === 'finalizing'){
     ['step2','step3','step5','errorCard'].forEach(id => show(id, false));
@@ -1785,13 +1896,18 @@ function render(job){
     } else if (r.single_error) {
       singleRows = `<tr><td>Single APK</td><td style="color:#ff9b9b">failed: ${r.single_error}</td></tr>`;
     }
+    const pi = r.integrity || null;
+    const piRow = pi
+      ? `<tr><td>Play Integrity</td><td>${esc(pi.summary || '')} <span class="badge">${esc(pi.mode || 'auto')}</span></td></tr>`
+      : '';
     $('resultBody').innerHTML = `
       <table class="kv">
         <tr><td>APKS output</td><td><code>${r.output_shared || ''}</code></td></tr>
         <tr><td>APKS size / MD5</td><td>${(r.output_size||0).toLocaleString()} bytes · <code>${r.output_md5 || ''}</code></td></tr>
         ${singleRows}
         <tr><td>Signer</td><td><span class="badge">${r.signer_source === 'custom' ? 'imported key' : 'built-in key'}</span><code>${r.cert_sha256 || ''}</code> (base, splits, and single APK match)</td></tr>
-        <tr><td>DEX/entry changes</td><td>${changed.length ? changed.map(x => '<code>'+x+'</code>').join(' ') : '(none detected vs reseam base)'}</td></tr>
+        <tr><td>DEX/entry changes</td><td>${changed.length ? changed.map(x => '<code>'+esc(x)+'</code>').join(' ') : '(none detected vs reseam base)'}</td></tr>
+        ${piRow}
         <tr><td>APKS delta rebuild</td><td>base: ${r.base_delta_result || ''}<br>splits: ${splitRows || '(none)'}</td></tr>
         <tr><td>Components</td><td>base.apk${(r.splits||[]).length ? ' + ' + r.splits.join(' + ') : ''}</td></tr>
       </table>`;
@@ -1833,7 +1949,7 @@ async function startUpload(){
   $('step1msg').textContent = 'Uploading ' + f.name + '…';
   $('btnUploadStart').disabled = true;
   try {
-    const j = await getJSON('/api/start?name=' + encodeURIComponent(f.name), { method:'POST', body: f });
+    const j = await getJSON('/api/start?name=' + encodeURIComponent(f.name) + '&pi=' + encodeURIComponent($('piMode1').value), { method:'POST', body: f });
     $('step1msg').textContent = '';
     attachJob(j.id);
   } catch(e) {
@@ -1846,7 +1962,7 @@ async function startPath(){
   $('step1msg').textContent = 'Starting job…';
   $('btnPathStart').disabled = true;
   try {
-    const j = await getJSON('/api/start?path=' + encodeURIComponent(p), { method:'POST' });
+    const j = await getJSON('/api/start?path=' + encodeURIComponent(p) + '&pi=' + encodeURIComponent($('piMode1').value), { method:'POST' });
     $('step1msg').textContent = '';
     attachJob(j.id);
   } catch(e) {
@@ -1859,7 +1975,7 @@ async function finalizeUpload(){
   $('step3msg').textContent = 'Uploading modified base (' + (f.size/1048576).toFixed(1) + ' MB)…';
   $('btnUploadFinalize').disabled = true;
   try {
-    await getJSON('/api/finalize?id=' + encodeURIComponent(jobId) + '&name=' + encodeURIComponent(f.name), { method:'POST', body: f });
+    await getJSON('/api/finalize?id=' + encodeURIComponent(jobId) + '&name=' + encodeURIComponent(f.name) + '&pi=' + encodeURIComponent($('piMode3').value), { method:'POST', body: f });
     $('step3msg').textContent = '';
     show('step3', false);
     poll();
@@ -1873,7 +1989,7 @@ async function finalizePath(){
   $('step3msg').textContent = 'Starting finalize…';
   $('btnPathFinalize').disabled = true;
   try {
-    await getJSON('/api/finalize?id=' + encodeURIComponent(jobId) + '&path=' + encodeURIComponent(p), { method:'POST' });
+    await getJSON('/api/finalize?id=' + encodeURIComponent(jobId) + '&path=' + encodeURIComponent(p) + '&pi=' + encodeURIComponent($('piMode3').value), { method:'POST' });
     $('step3msg').textContent = '';
     show('step3', false);
     poll();
@@ -1974,12 +2090,27 @@ $('btnUploadFinalize').onclick = finalizeUpload;
 $('btnPathFinalize').onclick = finalizePath;
 $('btnNewJob').onclick = resetUI;
 $('btnNewJob2').onclick = resetUI;
+$('piMode1').addEventListener('change', () => {
+  $('piMode3').value = $('piMode1').value;
+  try { localStorage.setItem('pairipk_pi', $('piMode1').value); } catch(e) {}
+});
+$('piMode3').addEventListener('change', () => {
+  $('piMode1').value = $('piMode3').value;
+  try { localStorage.setItem('pairipk_pi', $('piMode3').value); } catch(e) {}
+});
 $('btnCopyPath').onclick = async () => {
   const t = $('baseWorkPath').textContent;
   try { await navigator.clipboard.writeText(t); $('step3msg').textContent = 'Path copied.'; }
   catch(e) { $('step3msg').textContent = t; }
 };
 window.addEventListener('load', async () => {
+  try {
+    const savedPi = localStorage.getItem('pairipk_pi');
+    if(savedPi === 'auto' || savedPi === 'force' || savedPi === 'off'){
+      $('piMode1').value = savedPi;
+      $('piMode3').value = savedPi;
+    }
+  } catch(e) {}
   loadSigningKey();
   loadCandidates('origCandidates', 'apks');
   loadCandidates('editedCandidates', 'apk');
@@ -2156,6 +2287,10 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         try:
             if path == "/api/start":
+                pi_mode = ((qs.get("pi") or ["auto"])[0] or "auto").strip().lower() or "auto"
+                if pi_mode not in ("auto", "force", "off"):
+                    self.send_json(400, {"error": "invalid pi parameter (expected auto, force, or off)"})
+                    return
                 if "path" in qs and qs["path"][0].strip():
                     src = Path(qs["path"][0].strip())
                     if not src.exists():
@@ -2173,6 +2308,7 @@ class Handler(BaseHTTPRequestHandler):
                             return
                     name = src.name
                     job = new_job(name, src)
+                    job_set(job, pi_mode=pi_mode)
                     threading.Thread(target=job_thread, args=(job,), daemon=True).start()
                     self.send_json(200, {"id": job["id"]})
                     return
@@ -2189,6 +2325,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(400, {"error": f"invalid input: {e}"})
                         return
                     job = new_job(name, dest)
+                    job_set(job, pi_mode=pi_mode)
                     jdir = Path(job["dir"])
                     src_copy = jdir / ("source-upload.apk" if kind == "apk" else "source-upload.apks")
                     shutil.copyfile(dest, src_copy)
@@ -2210,6 +2347,12 @@ class Handler(BaseHTTPRequestHandler):
                 if job["stage"] != "await_edit":
                     self.send_json(409, {"error": f"job is not waiting for edited base (stage={job['stage']})"})
                     return
+                if "pi" in qs and qs["pi"][0].strip():
+                    pi_mode = qs["pi"][0].strip().lower()
+                    if pi_mode not in ("auto", "force", "off"):
+                        self.send_json(400, {"error": "invalid pi parameter (expected auto, force, or off)"})
+                        return
+                    job_set(job, pi_mode=pi_mode)
                 jdir = Path(job["dir"])
                 if "path" in qs and qs["path"][0].strip():
                     src = Path(qs["path"][0].strip())

@@ -69,7 +69,7 @@ LIBS = [
 ]
 SCRIPTS = [
     "pairipk_ui.py", "apk_merge.py", "arsc_merge.py", "apksign.py", "gdiff.py",
-    "apks2apk.py", "axml_edit.py", "dex_patch.py",
+    "apks2apk.py", "axml_edit.py", "dex_patch.py", "integrity_scan.py",
 ]
 LEGAL_FILES = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 RESEAM_RUNTIME_SHA256 = "50a979db146a3f0fe09c5c7da133c63d0d7df55e9833ea54582e7b655c17fa94"
